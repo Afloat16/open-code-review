@@ -1,0 +1,111 @@
+name: Follow-up integration verification
+on:
+  push:
+    branches: [verify/pr-integrations-20261202]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: followup-integrations-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  session-integration:
+    name: Session integration on current main
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      LC_ALL: C
+      OTEL_TRACES_SAMPLER: always_on
+      OCR_DELEGATE_REQUIRE_PTY: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 591bff959c6667b739acfea79e4756b5d2f8b781
+          fetch-depth: 1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version: '1.26.11'
+          cache: true
+      - name: Verify source identity
+        run: |
+          test "$(git rev-parse HEAD)" = "591bff959c6667b739acfea79e4756b5d2f8b781"
+          test "$(git rev-parse HEAD^{tree})" = "44c85abd4842bf13d79f899fb0e773d42f49ab7a"
+          git diff --exit-code
+      - name: Repository checks
+        run: |
+          make check
+          git diff --exit-code
+      - name: Focused session and consumer race tests
+        run: |
+          set -o pipefail
+          make test PACKAGES="./internal/session ./internal/viewer ./cmd/opencodereview" 2>&1 | tee focused.log
+      - name: Complete race suite
+        run: |
+          set -o pipefail
+          make test 2>&1 | tee suite.log
+      - name: Coverage and build
+        run: |
+          set -o pipefail
+          make coverage 2>&1 | tee coverage.log
+          make build
+      - name: Record source after validation
+        if: always()
+        run: |
+          git rev-parse HEAD HEAD^{tree}
+          git diff --exit-code
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: session-integration-evidence
+          path: |
+            focused.log
+            suite.log
+            coverage.log
+            coverage.out
+  scan-policy-probe:
+    name: Scan policy comparison on unchanged main
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      LC_ALL: C
+      OTEL_TRACES_SAMPLER: always_on
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: c445fb4e377d7ece749468c0c80870deb60fe473
+          fetch-depth: 1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version: '1.26.11'
+          cache: true
+      - name: Add original PR tests without changing production
+        run: |
+          test "$(git rev-parse HEAD)" = "c445fb4e377d7ece749468c0c80870deb60fe473"
+          git fetch --depth=1 origin e63596917b2562179ccdcd589888966ee0bfd84d
+          git show e63596917b2562179ccdcd589888966ee0bfd84d:internal/scan/git_ignore_decisions_test.go > internal/scan/git_ignore_decisions_test.go
+          git diff --exit-code
+      - name: Verify nested negations and current policy controls
+        run: |
+          set -o pipefail
+          make test PACKAGES='./internal/scan -run "TestScanKeepsGitSelectedFiles/nested_negation|TestScanPreviewRetainsGitNegationsAndUserExclusions|TestScanPlainDirectoryStillAppliesRootIgnore|TestProvider_Enumerate_NestedIgnoreBeforeAndAfterStaging|TestProvider_Enumerate_IgnoredTrackedAlias"' 2>&1 | tee scan-controls.log
+      - name: Demonstrate the remaining tracked-file policy disagreement
+        run: |
+          set +e
+          make test PACKAGES='./internal/scan -run TestScanKeepsGitSelectedFiles/tracked_after_ignore' > scan-tracked-policy.log 2>&1
+          probe_status=$?
+          set -e
+          cat scan-tracked-policy.log
+          test "$probe_status" -ne 0
+          test "$(grep -c -- '--- FAIL: TestScanKeepsGitSelectedFiles/tracked_after_ignore' scan-tracked-policy.log)" -eq 2
+          test "$(grep -c -- 'Git-selected file disappeared from scan' scan-tracked-policy.log)" -eq 2
+          printf '%s\n' 'The two original tracked-file assertions conflict with current main policy. This is a policy probe, not a passing production candidate.'
+      - name: Verify production source remains unchanged
+        if: always()
+        run: git diff --exit-code
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: scan-policy-evidence
+          path: |
+            scan-controls.log
+            scan-tracked-policy.log
