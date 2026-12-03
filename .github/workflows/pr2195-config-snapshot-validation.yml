@@ -1,0 +1,67 @@
+name: PR 2195 configuration snapshot validation
+
+on:
+  push:
+    branches: ['validate/pr2195-config-snapshot-20261203']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr2195-snapshot-validation-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  vscode:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    container:
+      image: node:24.22.1
+    env:
+      EXPECTED_SOURCE: 'cdd9e43f0358c8790b5e0ccb73c15cd10a72aa76'
+      EXPECTED_TREE: 'f01a92b851241aafaf41197ac34a791fe2f13b41'
+      EXPECTED_PROVIDER_BLOB: '5f64bb0cf877a194e939d4ae88dddc7f03ade8ae'
+    defaults:
+      run:
+        shell: bash
+        working-directory: extensions/vscode
+    steps:
+      - name: Check out the exact candidate source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 'cdd9e43f0358c8790b5e0ccb73c15cd10a72aa76'
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Verify source, tree and changed file
+        working-directory: .
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SOURCE"
+          test "$(git rev-parse HEAD^{tree})" = "$EXPECTED_TREE"
+          test "$(git hash-object extensions/vscode/src/extension/providers/ConfigPanelProvider.ts)" = "$EXPECTED_PROVIDER_BLOB"
+          git diff --exit-code
+          git diff --cached --exit-code
+          test -z "$(git status --porcelain)"
+          git show -s --format='Source: %H%nTree: %T%nSubject: %s'
+      - name: Install the existing locked extension dependencies
+        run: yarn install --frozen-lockfile
+      - name: Lint the real extension
+        run: yarn lint
+      - name: Compile the development extension
+        run: yarn compile
+      - name: Run all existing extension tests
+        run: yarn test --runInBand
+      - name: Build the production extension
+        run: yarn build:extension
+      - name: Verify final source integrity
+        if: always()
+        working-directory: .
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SOURCE"
+          test "$(git rev-parse HEAD^{tree})" = "$EXPECTED_TREE"
+          test "$(git hash-object extensions/vscode/src/extension/providers/ConfigPanelProvider.ts)" = "$EXPECTED_PROVIDER_BLOB"
+          git diff --exit-code
+          git diff --cached --exit-code
+          test -z "$(git status --porcelain)"
+          git show -s --format='Final source: %H%nFinal tree: %T'
