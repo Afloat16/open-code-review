@@ -1,0 +1,41 @@
+{
+  "name": "Validate PR 2208 native Windows symlink targets",
+  "on": {
+    "push": {
+      "branches": [
+        "validate/output-symlink-windows-20261204"
+      ]
+    }
+  },
+  "permissions": {
+    "contents": "read"
+  },
+  "jobs": {
+    "windows": {
+      "runs-on": "windows-latest",
+      "timeout-minutes": 10,
+      "steps": [
+        {
+          "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "with": {
+            "repository": "Afloat16/open-code-review",
+            "ref": "54184638aaf9c7a58d363ace6c8dd7f8769cd933",
+            "fetch-depth": 1
+          }
+        },
+        {
+          "uses": "actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+          "with": {
+            "go-version": "1.26.11",
+            "cache": false
+          }
+        },
+        {
+          "name": "Verify exact source and compare native target behavior",
+          "shell": "bash",
+          "run": "python - <<'PY'\nimport pathlib, os, subprocess\nassert subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip() == '54184638aaf9c7a58d363ace6c8dd7f8769cd933'\nassert subprocess.check_output(['git','rev-parse','HEAD^{tree}'],text=True).strip() == 'ab2a57fab857c40e67ceb2b8a646b583589b97ea'\np=pathlib.Path('cmd/opencodereview/shared.go').read_text()\nstart=p.index('func resolveOutputCommitPath(')\nend=p.index('\\nfunc cleanupOutputTemp(',start)\nsource=p[start:end].rstrip()\ncondition='filepath.VolumeName(target) == \"\" && (len(target) == 0 || !os.IsPathSeparator(target[0]))'\nassert source.count(condition) == 1\nsuggestion=source.replace('func resolveOutputCommitPath(', 'func resolveOutputCommitPathSuggestion(',1).replace(condition,'!filepath.IsAbs(target)',1)\ndest=pathlib.Path(os.environ['RUNNER_TEMP']) / 'symlink-probe'\ndest.mkdir()\n(dest/'go.mod').write_text('module symlinkprobe\\n\\ngo 1.26.11\\n')\n(dest/'source.go').write_text('package probe\\nimport (\"fmt\";\"os\";\"path/filepath\")\\n'+source+'\\n'+suggestion+'\\n')\n(dest/'source_test.go').write_text(\"package probe\\nimport (\\\"os\\\"; \\\"path/filepath\\\"; \\\"strings\\\"; \\\"testing\\\")\\nfunc TestNativeWindowsOutputTargets(t *testing.T) {\\n for _, kind := range []string{\\\"relative\\\", \\\"absolute\\\", \\\"drive_relative\\\", \\\"root_relative\\\"} {\\n  t.Run(kind, func(t *testing.T) {\\n   dir := t.TempDir()\\n   cwd := filepath.Join(dir, \\\"current\\\")\\n   links := filepath.Join(dir, \\\"links\\\")\\n   if err := os.Mkdir(cwd, 0755); err != nil { t.Fatal(err) }\\n   if err := os.Mkdir(links, 0755); err != nil { t.Fatal(err) }\\n   t.Chdir(cwd)\\n   target := filepath.Join(cwd, \\\"target.json\\\")\\n   link := filepath.Join(links, \\\"report.json\\\")\\n   raw := filepath.Join(\\\"..\\\", \\\"current\\\", \\\"target.json\\\")\\n   switch kind {\\n   case \\\"absolute\\\": raw = target\\n   case \\\"drive_relative\\\": raw = filepath.VolumeName(target) + \\\"target.json\\\"\\n   case \\\"root_relative\\\": raw = strings.TrimPrefix(target, filepath.VolumeName(target))\\n   }\\n   if err := os.Symlink(raw, link); err != nil { t.Fatalf(\\\"native symlink creation must work: %v\\\", err) }\\n   stored, err := os.Readlink(link); if err != nil { t.Fatal(err) }\\n   t.Logf(\\\"kind=%s raw=%q readlink=%q IsAbs=%v Volume=%q\\\", kind, raw, stored, filepath.IsAbs(stored), filepath.VolumeName(stored))\\n   if err := os.WriteFile(link, []byte(\\\"native control\\\"), 0600); err != nil { t.Fatalf(\\\"native writer control: %v\\\", err) }\\n   resolved, err := filepath.EvalSymlinks(link); if err != nil { t.Fatal(err) }\\n   native, err := filepath.Abs(resolved); if err != nil { t.Fatal(err) }\\n   if data, err := os.ReadFile(native); err != nil || string(data) != \\\"native control\\\" { t.Fatalf(\\\"native oracle = %q, %v\\\", data, err) }\\n   if err := os.Remove(native); err != nil { t.Fatal(err) }\\n   actual, err := resolveOutputCommitPath(link); if err != nil { t.Fatalf(\\\"current source: %v\\\", err) }\\n   actual, err = filepath.Abs(actual); if err != nil { t.Fatal(err) }\\n   if !strings.EqualFold(actual, native) { t.Fatalf(\\\"current path=%q native=%q\\\", actual, native) }\\n   suggested, suggestionErr := resolveOutputCommitPathSuggestion(link)\\n   if suggestionErr == nil { suggested, suggestionErr = filepath.Abs(suggested) }\\n   t.Logf(\\\"current=%q native=%q suggested=%q suggestion_error=%v\\\", actual, native, suggested, suggestionErr)\\n   if suggestionErr != nil || !strings.EqualFold(suggested, native) { t.Log(\\\"BOT_SUGGESTION_CHANGES_NATIVE_TARGET\\\") }\\n   if err := os.WriteFile(actual, []byte(\\\"new report\\\"), 0600); err != nil { t.Fatal(err) }\\n   if data, err := os.ReadFile(link); err != nil || string(data) != \\\"new report\\\" { t.Fatalf(\\\"write-through = %q, %v\\\", data, err) }\\n   if after, err := os.Readlink(link); err != nil || after != stored { t.Fatalf(\\\"symlink changed: %q, %v\\\", after, err) }\\n  })\\n }\\n}\\n\")\nsubprocess.run(['go','test','-v','-count=1','.'],cwd=dest,check=True)\nsubprocess.run(['git','diff','--exit-code'],check=True)\nsubprocess.run(['git','diff','--cached','--exit-code'],check=True)\nPY"
+        }
+      ]
+    }
+  }
+}
